@@ -1,9 +1,11 @@
 """Huawei Ascend NPU discovery and reservation checks, parameterized by campaign hardware."""
 
+import math
 import os
 import re
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 # Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
 # indicates an absent or unstarted device and must not satisfy device selection).
@@ -64,6 +66,10 @@ def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
             continue
         if _is_npu_process_header(cells):
             break
+        # Some drivers frame NPU ID and Name separately. Only normalize
+        # board rows; chip, process and legacy multi-chip rows retain their shape.
+        if len(cells) == 4 and cells[0].isdigit() and cells[1].startswith("Ascend"):
+            cells = [f"{cells[0]} {cells[1]}", cells[2], cells[3]]
         if len(cells) != 3:
             current = None
             continue
@@ -102,6 +108,7 @@ def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
                 "npu_id": npu_id,
                 "name": name,
                 "health": col1.upper(),
+                "readings": cells[2],
                 "row_chip_id": row_chip_id,
                 "chips": [],
             }
@@ -130,10 +137,46 @@ def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
     return raw_entries, chip_header_has_phy_id
 
 
+@dataclass(frozen=True)
+class Sample:
+    health: str
+    temperature: int
+
+
+def parse_sample(stdout: str, device: str) -> Sample:
+    """Read just the requested board row. Never infer health from other rows."""
+    entries, _ = _parse_npu_smi_entries(stdout)
+    rows = [entry for entry in entries if entry["npu_id"] == device]
+    if len(rows) != 1:
+        raise ValueError("Missing or ambiguous device")
+    readings = rows[0]["readings"].split()
+    if len(readings) < 2 or not readings[1].isascii() or not readings[1].isdigit():
+        raise ValueError("Missing board temperature")
+    return Sample(rows[0]["health"], int(readings[1]))
+
+
+def read_sample(device: str, *, timeout: float) -> Sample:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Expected a finite positive timeout")
+    result = subprocess.run(
+        ["npu-smi", "info"], capture_output=True, text=True, timeout=timeout, check=True
+    )
+    return parse_sample(result.stdout, device)
+
+
+def allow_request(sample: Sample, *, start_below: float, stop_at: float) -> bool:
+    """False means cool down before starting. Exceptions require a hard stop."""
+    if not (0 < start_below < stop_at and math.isfinite(stop_at)):
+        raise ValueError("Expected separate, finite start and stop temperatures")
+    if sample.health != "OK" or sample.temperature >= stop_at:
+        raise RuntimeError("Device alert or temperature limit reached")
+    return sample.temperature < start_below
+
+
 def _npu_smi_records(stdout: str) -> list[dict]:
     """Read one record per NPU row of the framed `npu-smi info` device table.
 
-    Each device summary row has 3 pipe-framed cells: ``<id> <name...> | <health> | ...``.
+    The ID and name can share the first cell or occupy separate cells.
     This handles Ascend A3 SKUs without ASCII letters (for example ``910_9391``),
     multi-token model names (for example ``910 ProB``), and numeric-only names
     (``910``), while skipping chip detail rows (PCI Bus-Id or ``NA`` in column 2)
