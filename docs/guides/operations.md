@@ -3,6 +3,10 @@
 Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
+For autoregressive text generation, the [text model RSI strategy](text-model-rsi.md)
+covers latency, throughput and quality decisions. Its offline example reads a
+screening baseline to prioritize diagnostic checks without running a model.
+
 For lossy video candidates, [fixed-target video quality](video-quality.md)
 connects `video-quality prepare|run|assess|replay` to the existing project session,
 including optional performance-first evaluation and independent final execution.
