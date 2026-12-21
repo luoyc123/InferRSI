@@ -1,0 +1,4 @@
+interface:
+  display_name: "Wan Omni RSI"
+  short_description: "Evaluate dual-rank Wan T2V latency and video parity"
+  default_prompt: "Use $wan-omni-rsi to evaluate Wan T2V on two Ascend chips with vLLM-Omni and report output parity."
